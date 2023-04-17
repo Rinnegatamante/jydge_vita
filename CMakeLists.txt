@@ -31,15 +31,6 @@ target_link_libraries(JYDGE.elf
   -Wl,--whole-archive pthread -Wl,--no-whole-archive
   stdc++
   soloud_static
-  OpenSLES
-  openal
-  sndfile
-  vorbis
-  vorbisenc
-  vorbisfile
-  ogg
-  FLAC
-  SDL2
   vitaGL
   vitashark
   SceShaccCgExt
@@ -51,7 +42,6 @@ target_link_libraries(JYDGE.elf
   SceAppMgr_stub
   SceAppUtil_stub
   SceAudio_stub
-  SceAudioIn_stub
   SceCtrl_stub
   SceCommonDialog_stub
   SceDisplay_stub
