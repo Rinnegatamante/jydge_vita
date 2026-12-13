@@ -35,6 +35,7 @@
 
 #include "main.h"
 #include "ground.h"
+#include "bloom.h"
 #include "ui.h"
 #include "config.h"
 #include "dialog.h"
@@ -230,6 +231,7 @@ void patch_game(void) {
   patch_effects();
   patch_ui();
   patch_ground();
+  patch_bloom();
   patch_display();
   // hook_addr(so_symbol(&jydge_mod, "_Z9NX_PrintfPKcz"), NX_Printf);
   // hook_addr(so_symbol(&jydge_mod, "_Z14NX_PrintDebugf17nx_message_type_tPKcz"), NX_PrintDebugf);
@@ -710,7 +712,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glDisable", (uintptr_t)&glDisable },
   { "glDisableVertexAttribArray", (uintptr_t)&glDisableVertexAttribArray },
   { "glDrawArrays", (uintptr_t)&glDrawArrays },
-  { "glDrawElements", (uintptr_t)&ground_draw },
+  { "glDrawElements", (uintptr_t)&bloom_draw },
   { "glEnable", (uintptr_t)&glEnable },
   { "glEnableVertexAttribArray", (uintptr_t)&glEnableVertexAttribArray },
   { "glFinish", (uintptr_t)&ret0 },

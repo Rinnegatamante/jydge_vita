@@ -48,6 +48,42 @@ the stage is cleared after `Stage::UpdateRenderTargets` and reloads it
 when the same depth surface is reused in that frame. Test with bloom
 both off (direct rendering) and on (offscreen rendering).
 
+## Bloom
+
+At 960×544 the Android renderer first scaled the scene **up** to
+1270×720. Even low quality bloom used ten 15-tap Gaussian passes. The
+[Vita bloom filter](../loader/bloom.c) skips that enlargement and builds
+the two glow layers with four bilinear samples per pass. The normal
+path extracts highlights as it downsamples. High quality retains NX's
+separate half-resolution highlight pass. Both modes keep the original
+additive composites. The approximation changes the shape and intensity
+of individual halos, especially around small lights.
+
+The Vita SDK tutorials *USSE Performance and Shader Optimizations* and
+*Post processing* recommend computing offsets per vertex and giving
+each texture read its own TEXCOORD. To check the fragment programs,
+concatenate `samples` with `highlights` or `average` and compile with
+`psp2cgc -profile sce_fp_psp2 -O3`. With SDK 3.5, `psp2shaderperf -stats`
+reports four non-dependent reads, zero dependent reads and parallel
+execution for both. The estimates are 10 cycles for highlight extraction
+and 4 for averaging.
+
+On the devkit, load *House Arrest* and leave the player by the car.
+Compare the lights on the car and the pink flower bed. The measurements
+below use elapsed time over groups of 60 swaps after the intro, with
+full resolution, shadows, reflections and decals on, film grain off and
+the 30 FPS cap disabled.
+
+| Bloom at spawn | Frames | Mean frame time | Mean FPS |
+| --- | ---: | ---: | ---: |
+| Original normal | 180 | 54.69 ms | 18.3 |
+| Vita normal | 420 | 29.44 ms | 34.0 |
+| Vita high quality | 360 | 30.43 ms | 32.9 |
+
+With normal bloom, a separate 180-frame sample while moving and firing
+averaged 31.9 FPS. Of those frames, 22 took longer than 33.37 ms. The
+pause screen still runs its own background blur and averaged 26.3 FPS.
+
 ## Persistent ground marks
 
 The Vita build runs at 960×544 without MSAA. JYDGE initially draws the entire
