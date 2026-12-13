@@ -169,6 +169,7 @@ static const char *(*get_setting)(void *, const char *);
 static void (*set_setting)(void *, const char *, const char *);
 static int first_launch;
 static int swap_interval = 1;
+static int reflections = 1;
 
 static void apply_display_setting(const char *key, const char *value) {
   if (!key || !value)
@@ -176,6 +177,8 @@ static void apply_display_setting(const char *key, const char *value) {
   int enabled = !strcmp(value, "true") || !strcmp(value, "1");
   if (!strcmp(key, "BOOLEAN_mobile_30fps_mode"))
     __atomic_store_n(&swap_interval, enabled ? 2 : 1, __ATOMIC_RELAXED);
+  else if (!strcmp(key, "BOOLEAN_draw_reflections"))
+    __atomic_store_n(&reflections, enabled, __ATOMIC_RELAXED);
 }
 
 static const char *get_display_setting(void *profile, const char *key) {
@@ -226,6 +229,7 @@ void patch_game(void) {
   patch_audio();
   patch_effects();
   patch_ui();
+  patch_ground();
   patch_display();
   // hook_addr(so_symbol(&jydge_mod, "_Z9NX_PrintfPKcz"), NX_Printf);
   // hook_addr(so_symbol(&jydge_mod, "_Z14NX_PrintDebugf17nx_message_type_tPKcz"), NX_PrintDebugf);
@@ -1165,6 +1169,7 @@ int main(int argc, char *argv[]) {
     }
 
     controls_poll();
+    ground_begin_frame(__atomic_load_n(&reflections, __ATOMIC_RELAXED));
     androidNativeLoop(fake_env);
     int interval = __atomic_load_n(&swap_interval, __ATOMIC_RELAXED);
     if (interval != last_interval) {

@@ -3,6 +3,7 @@
 #include <math.h>
 #include <string.h>
 #include "ground.h"
+#include "main.h"
 #include "config.h"
 
 typedef struct {
@@ -21,6 +22,30 @@ static GLboolean cleared, has_matrix, drew_batch;
 static float matrix[16];
 static const rect *store_region;
 
+// NX clears the stage after updating its ground textures. Rendering the
+// reflections then interrupts the stage between the ground and the actors.
+static void (*update_targets)(void *);
+static GLboolean draw_reflections, stage_clear;
+static void *stage_depth;
+
+static void update_ground(void *stage) {
+  update_targets(stage);
+  stage_clear = draw_reflections;
+}
+
+void patch_ground(void) {
+  update_targets = (void *)so_symbol(&jydge_mod, "_ZN5Stage19UpdateRenderTargetsEv");
+  uintptr_t *slot = plt_slot((uintptr_t)update_targets);
+  if (slot)
+    *slot = (uintptr_t)update_ground;
+}
+
+void ground_begin_frame(GLboolean reflections) {
+  draw_reflections = reflections;
+  stage_clear = GL_FALSE;
+  stage_depth = NULL;
+}
+
 // vitaGL opens a new GXM scene on the first draw after an FBO switch.
 // Scissoring geometry alone still stores black outside the drawn area.
 // Restrict the color store for this scene without changing vitaGL's surface.
@@ -31,6 +56,18 @@ int __real_sceGxmBeginScene(SceGxmContext *, unsigned int, const SceGxmRenderTar
 int __wrap_sceGxmBeginScene(SceGxmContext *ctx, unsigned int flags, const SceGxmRenderTarget *target,
   const SceGxmValidRegion *valid, SceGxmSyncObject *vs, SceGxmSyncObject *fs,
   const SceGxmColorSurface *color, const SceGxmDepthStencilSurface *depth) {
+  SceGxmDepthStencilSurface preserved;
+  if (depth && depth->depthData && (stage_clear || stage_depth == depth->depthData)) {
+    preserved = *depth;
+    if (stage_clear) {
+      sceGxmDepthStencilSurfaceSetForceStoreMode(&preserved, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+      stage_depth = depth->depthData;
+    } else {
+      sceGxmDepthStencilSurfaceSetForceLoadMode(&preserved, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+      stage_depth = NULL;
+    }
+    depth = &preserved;
+  }
   SceGxmColorSurface clipped;
   if (store_region && color && !fs) {
     clipped = *color;
@@ -56,9 +93,16 @@ void ground_viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
 }
 
 void ground_clear(GLbitfield mask) {
-  if (mask & GL_COLOR_BUFFER_BIT)
+  if (mask & GL_COLOR_BUFFER_BIT) {
     cleared = GL_TRUE;
+    // The initial depth clear can already have opened a scene. Start
+    // the depth store before drawing the ground into this target.
+    if (stage_clear)
+      glFlush();
+  }
   glClear(mask);
+  if (mask & GL_COLOR_BUFFER_BIT)
+    stage_clear = GL_FALSE;
 }
 
 void ground_matrix(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
