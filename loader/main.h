@@ -9,6 +9,7 @@ extern so_module jydge_mod;
 
 void controls_init(void);
 void controls_poll(void);
+void patch_effects(void);
 
 int debugPrintf(char *text, ...);
 

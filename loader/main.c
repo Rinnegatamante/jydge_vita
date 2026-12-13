@@ -142,6 +142,7 @@ void patch_audio(void);
 
 void patch_game(void) {
   patch_audio();
+  patch_effects();
   // hook_addr(so_symbol(&jydge_mod, "_Z9NX_PrintfPKcz"), NX_Printf);
   // hook_addr(so_symbol(&jydge_mod, "_Z14NX_PrintDebugf17nx_message_type_tPKcz"), NX_PrintDebugf);
 }

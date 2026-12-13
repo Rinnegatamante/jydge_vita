@@ -22,6 +22,7 @@ add_executable(JYDGE.elf
   loader/main.c
   loader/controls.c
   loader/ground.c
+  loader/effects.c
   loader/dialog.c
   loader/fios.c
   loader/so_util.c
