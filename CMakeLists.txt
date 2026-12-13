@@ -20,6 +20,7 @@ set(CMAKE_CXX_FLAGS "${CMAKE_C_FLAGS} -std=c++11")
 
 add_executable(JYDGE.elf
   loader/main.c
+  loader/ground.c
   loader/dialog.c
   loader/fios.c
   loader/so_util.c
@@ -36,6 +37,7 @@ else()
 endif()
 
 target_link_libraries(JYDGE.elf
+  -Wl,--wrap,sceGxmBeginScene
   -Wl,--whole-archive pthread -Wl,--no-whole-archive
   stdc++
   soloud_static

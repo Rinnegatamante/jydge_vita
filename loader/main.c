@@ -34,6 +34,7 @@
 #include <sys/stat.h>
 
 #include "main.h"
+#include "ground.h"
 #include "config.h"
 #include "dialog.h"
 #include "fios.h"
@@ -583,7 +584,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glAttachShader", (uintptr_t)&glAttachShader },
   { "glBindAttribLocation", (uintptr_t)&glBindAttribLocation },
   { "glBindBuffer", (uintptr_t)&glBindBuffer },
-  { "glBindFramebuffer", (uintptr_t)&glBindFramebuffer },
+  { "glBindFramebuffer", (uintptr_t)&ground_bind },
   { "glBindRenderbuffer", (uintptr_t)&glBindRenderbuffer },
   { "glBindTexture", (uintptr_t)&glBindTexture },
   // { "glBlendColor", (uintptr_t)&glBlendColor },
@@ -594,7 +595,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glBufferData", (uintptr_t)&glBufferData },
   { "glBufferSubData", (uintptr_t)&glBufferSubData },
   { "glCheckFramebufferStatus", (uintptr_t)&glCheckFramebufferStatus },
-  { "glClear", (uintptr_t)&glClear },
+  { "glClear", (uintptr_t)&ground_clear },
   { "glClearColor", (uintptr_t)&glClearColor },
   { "glClearDepthf", (uintptr_t)&glClearDepthf },
   { "glClearStencil", (uintptr_t)&glClearStencil },
@@ -620,7 +621,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glDisable", (uintptr_t)&glDisable },
   { "glDisableVertexAttribArray", (uintptr_t)&glDisableVertexAttribArray },
   { "glDrawArrays", (uintptr_t)&glDrawArrays },
-  { "glDrawElements", (uintptr_t)&glDrawElements },
+  { "glDrawElements", (uintptr_t)&ground_draw },
   { "glEnable", (uintptr_t)&glEnable },
   { "glEnableVertexAttribArray", (uintptr_t)&glEnableVertexAttribArray },
   { "glFinish", (uintptr_t)&ret0 },
@@ -705,7 +706,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glUniform4iv", (uintptr_t)&glUniform4iv },
   { "glUniformMatrix2fv", (uintptr_t)&glUniformMatrix2fv },
   { "glUniformMatrix3fv", (uintptr_t)&glUniformMatrix3fv },
-  { "glUniformMatrix4fv", (uintptr_t)&glUniformMatrix4fv },
+  { "glUniformMatrix4fv", (uintptr_t)&ground_matrix },
   { "glUseProgram", (uintptr_t)&glUseProgram },
   // { "glValidateProgram", (uintptr_t)&glValidateProgram },
   { "glVertexAttrib1f", (uintptr_t)&glVertexAttrib1f },
@@ -717,7 +718,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glVertexAttrib4f", (uintptr_t)&glVertexAttrib4f },
   { "glVertexAttrib4fv", (uintptr_t)&glVertexAttrib4fv },
   { "glVertexAttribPointer", (uintptr_t)&glVertexAttribPointer },
-  { "glViewport", (uintptr_t)&glViewport },
+  { "glViewport", (uintptr_t)&ground_viewport },
   { "gmtime", (uintptr_t)&gmtime },
   { "inflate", (uintptr_t)&inflate },
   { "inflateEnd", (uintptr_t)&inflateEnd },
@@ -1004,7 +1005,7 @@ int main(int argc, char *argv[]) {
   vglAddSemanticBinding("_vary_tangent", 5, VGL_TYPE_TEXCOORD);
   vglAddSemanticBinding("_vary_bitangent", 6, VGL_TYPE_TEXCOORD);*/
   vglSetSemanticBindingMode(VGL_MODE_POSTPONED);
-  vglInitWithCustomThreshold(0, SCREEN_W, SCREEN_H, MEMORY_VITAGL_THRESHOLD_MB * 1024 * 1024, 0, 0, 0, SCE_GXM_MULTISAMPLE_2X);
+  vglInitWithCustomThreshold(0, SCREEN_W, SCREEN_H, MEMORY_VITAGL_THRESHOLD_MB * 1024 * 1024, 0, 0, 0, SCE_GXM_MULTISAMPLE_NONE);
 
   so_initialize(&jydge_mod);
 
