@@ -9,6 +9,28 @@ marks remain when you change aim. Switch to the right stick and R, reload
 with Square and check that Triangle triggers a melee attack. Pause with
 Start, resume and verify that touch input brings back the virtual sticks.
 
+## Cyberware grid
+
+Open the JYDGE tab, select the first cyberware slot and highlight Extra
+Armor. Check the focus border and description while scrolling down to
+the locked rows and back up. The background keeps all four blur passes.
+
+The grid was CPU bound. [The UI hooks](../loader/ui.c) build unrotated
+transforms directly and use NEON for general 4×4 matrix multiplication.
+NX reserves 384 vertices per quad batch. Only the active vertices need
+color conversion and uploading, even when NX submits the full buffer.
+The loader checks the ARM functions before relying on their layouts.
+
+On the devkit at 960×544, a diagnostic build averaged 48.5 ms per frame
+with the original code and 27.9 ms with both changes on the same grid.
+The following samples used the integrated hooks and measured the interval
+between successive buffer swaps over 300 frames per test.
+
+| Selection | Mean | Slowest frame | Mean FPS |
+| --- | ---: | ---: | ---: |
+| Extra Armor | 27.31 ms | 28.19 ms | 36.6 |
+| Scrolling down and up with the D-pad | 28.00 ms | 30.35 ms | 35.7 |
+
 ## Persistent ground marks
 
 The Vita build runs at 960×544 without MSAA. JYDGE initially draws the entire

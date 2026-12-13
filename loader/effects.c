@@ -4,7 +4,6 @@
 #include <math.h>
 #include <kubridge.h>
 #include <string.h>
-#include <zlib.h>
 #include "main.h"
 
 typedef struct {
@@ -212,28 +211,6 @@ static void apply_point(model_instance *m, const float *light, float radius, con
       }
     }
   }
-}
-
-// Verify each complete ARM function before using its private data layout.
-// A different Android build can keep the same names but change the offsets.
-static uintptr_t checked_function(const char *name, unsigned size, uint32_t checksum) {
-  uintptr_t fn = so_symbol(&jydge_mod, name);
-  if (fn < jydge_mod.text_base || fn + size > jydge_mod.text_base + jydge_mod.text_size ||
-      crc32(0, (const Bytef *)fn, size) != checksum)
-    return 0;
-  return fn;
-}
-
-static uintptr_t *plt_slot(uintptr_t target) {
-  if (!target)
-    return NULL;
-  for (int i = 0; i < jydge_mod.num_relplt; ++i) {
-    Elf32_Rel *rel = &jydge_mod.relplt[i];
-    uintptr_t *slot = (uintptr_t *)(jydge_mod.text_base + rel->r_offset);
-    if (ELF32_R_TYPE(rel->r_info) == R_ARM_JUMP_SLOT && *slot == target)
-      return slot;
-  }
-  return NULL;
 }
 
 void patch_effects(void) {

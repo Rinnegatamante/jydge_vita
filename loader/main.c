@@ -35,6 +35,7 @@
 
 #include "main.h"
 #include "ground.h"
+#include "ui.h"
 #include "config.h"
 #include "dialog.h"
 #include "fios.h"
@@ -138,11 +139,34 @@ int ret1(void) {
   return 1;
 }
 
+// Verify each complete ARM function before using its private data layout.
+// A different Android build can keep the same names but change the offsets.
+uintptr_t checked_function(const char *name, unsigned size, uint32_t checksum) {
+  uintptr_t fn = so_symbol(&jydge_mod, name);
+  if (fn < jydge_mod.text_base || fn + size > jydge_mod.text_base + jydge_mod.text_size ||
+      crc32(0, (const Bytef *)fn, size) != checksum)
+    return 0;
+  return fn;
+}
+
+uintptr_t *plt_slot(uintptr_t target) {
+  if (!target)
+    return NULL;
+  for (int i = 0; i < jydge_mod.num_relplt; ++i) {
+    Elf32_Rel *rel = &jydge_mod.relplt[i];
+    uintptr_t *slot = (uintptr_t *)(jydge_mod.text_base + rel->r_offset);
+    if (ELF32_R_TYPE(rel->r_info) == R_ARM_JUMP_SLOT && *slot == target)
+      return slot;
+  }
+  return NULL;
+}
+
 void patch_audio(void);
 
 void patch_game(void) {
   patch_audio();
   patch_effects();
+  patch_ui();
   // hook_addr(so_symbol(&jydge_mod, "_Z9NX_PrintfPKcz"), NX_Printf);
   // hook_addr(so_symbol(&jydge_mod, "_Z14NX_PrintDebugf17nx_message_type_tPKcz"), NX_PrintDebugf);
 }
@@ -594,7 +618,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glBlendFunc", (uintptr_t)&glBlendFunc },
   { "glBlendFuncSeparate", (uintptr_t)&glBlendFuncSeparate },
   { "glBufferData", (uintptr_t)&glBufferData },
-  { "glBufferSubData", (uintptr_t)&glBufferSubData },
+  { "glBufferSubData", (uintptr_t)&ui_buffer_sub_data },
   { "glCheckFramebufferStatus", (uintptr_t)&glCheckFramebufferStatus },
   { "glClear", (uintptr_t)&ground_clear },
   { "glClearColor", (uintptr_t)&glClearColor },
