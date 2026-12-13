@@ -16,7 +16,7 @@ set(VITA_VERSION  "01.00")
 set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -g -Wl,-q,--allow-multiple-definition,--wrap,memcpy,--wrap,memmove,--wrap,memset -D_GNU_SOURCE -Wall -O3 -mfloat-abi=softfp")
-set(CMAKE_CXX_FLAGS "${CMAKE_C_FLAGS} -std=c++11 -fpermissive")
+set(CMAKE_CXX_FLAGS "${CMAKE_C_FLAGS} -std=c++11")
 
 add_executable(JYDGE.elf
   loader/main.c
@@ -27,11 +27,28 @@ add_executable(JYDGE.elf
   loader/audio_player.cpp
 )
 
+set(VITAGL_ROOT "" CACHE PATH "Optional vitaGL build directory containing libvitaGL.a and source/vitaGL.h")
+if(VITAGL_ROOT)
+  target_include_directories(JYDGE.elf BEFORE PRIVATE "${VITAGL_ROOT}/source")
+  set(VITAGL_LIBRARY "${VITAGL_ROOT}/libvitaGL.a")
+else()
+  set(VITAGL_LIBRARY vitaGL)
+endif()
+
 target_link_libraries(JYDGE.elf
   -Wl,--whole-archive pthread -Wl,--no-whole-archive
   stdc++
   soloud_static
-  vitaGL
+  OpenSLES
+  openal
+  sndfile
+  vorbis
+  vorbisenc
+  vorbisfile
+  ogg
+  FLAC
+  SDL2
+  ${VITAGL_LIBRARY}
   vitashark
   SceShaccCgExt
   m
@@ -42,6 +59,7 @@ target_link_libraries(JYDGE.elf
   SceAppMgr_stub
   SceAppUtil_stub
   SceAudio_stub
+  SceAudioIn_stub
   SceCtrl_stub
   SceCommonDialog_stub
   SceDisplay_stub

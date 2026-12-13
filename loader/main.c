@@ -8,7 +8,11 @@
 
 #include <vitasdk.h>
 #include <kubridge.h>
+#include <vitashark.h>
 #include <vitaGL.h>
+
+#include <SLES/OpenSLES.h>
+#include <SLES/OpenSLES_Android.h>
 
 #include <ctype.h>
 #include <errno.h>
@@ -130,7 +134,10 @@ int ret1(void) {
   return 1;
 }
 
+void patch_audio(void);
+
 void patch_game(void) {
+  patch_audio();
   // hook_addr(so_symbol(&jydge_mod, "_Z9NX_PrintfPKcz"), NX_Printf);
   // hook_addr(so_symbol(&jydge_mod, "_Z14NX_PrintDebugf17nx_message_type_tPKcz"), NX_PrintDebugf);
 }
@@ -350,13 +357,13 @@ static so_default_dynlib default_dynlib[] = {
   // { "AAsset_openFileDescriptor", (uintptr_t)&AAsset_openFileDescriptor },
   { "AAsset_read", (uintptr_t)&AAsset_read },
   { "AAsset_seek", (uintptr_t)&AAsset_seek },
-  // { "SL_IID_ANDROIDSIMPLEBUFFERQUEUE", (uintptr_t)&SL_IID_ANDROIDSIMPLEBUFFERQUEUE },
-  // { "SL_IID_BUFFERQUEUE", (uintptr_t)&SL_IID_BUFFERQUEUE },
-  // { "SL_IID_ENGINE", (uintptr_t)&SL_IID_ENGINE },
-  // { "SL_IID_PLAY", (uintptr_t)&SL_IID_PLAY },
-  // { "SL_IID_PLAYBACKRATE", (uintptr_t)&SL_IID_PLAYBACKRATE },
-  // { "SL_IID_SEEK", (uintptr_t)&SL_IID_SEEK },
-  // { "SL_IID_VOLUME", (uintptr_t)&SL_IID_VOLUME },
+  { "SL_IID_ANDROIDSIMPLEBUFFERQUEUE", (uintptr_t)&SL_IID_ANDROIDSIMPLEBUFFERQUEUE },
+  { "SL_IID_BUFFERQUEUE", (uintptr_t)&SL_IID_BUFFERQUEUE },
+  { "SL_IID_ENGINE", (uintptr_t)&SL_IID_ENGINE },
+  { "SL_IID_PLAY", (uintptr_t)&SL_IID_PLAY },
+  { "SL_IID_PLAYBACKRATE", (uintptr_t)&SL_IID_PLAYBACKRATE },
+  { "SL_IID_SEEK", (uintptr_t)&SL_IID_SEEK },
+  { "SL_IID_VOLUME", (uintptr_t)&SL_IID_VOLUME },
   { "__aeabi_memclr", (uintptr_t)&sceClibMemclr },
   { "__aeabi_memclr4", (uintptr_t)&sceClibMemclr },
   { "__aeabi_memclr8", (uintptr_t)&sceClibMemclr },
@@ -634,7 +641,7 @@ static so_default_dynlib default_dynlib[] = {
   { "sin", (uintptr_t)&sin },
   { "sinf", (uintptr_t)&sinf },
   { "sinh", (uintptr_t)&sinh },
-  // { "slCreateEngine", (uintptr_t)&slCreateEngine },
+  { "slCreateEngine", (uintptr_t)&slCreateEngine },
   { "sleep", (uintptr_t)&sleep },
   { "snprintf", (uintptr_t)&snprintf },
   // { "socket", (uintptr_t)&socket },
@@ -765,7 +772,6 @@ int main(int argc, char *argv[]) {
   vglInitWithCustomThreshold(0, SCREEN_W, SCREEN_H, MEMORY_VITAGL_THRESHOLD_MB * 1024 * 1024, 0, 0, 0, SCE_GXM_MULTISAMPLE_2X);
 
   patch_game();
-  patch_audio();
   so_flush_caches(&jydge_mod);
 
   so_initialize(&jydge_mod);

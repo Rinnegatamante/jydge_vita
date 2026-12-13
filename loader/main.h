@@ -5,7 +5,7 @@
 #include "config.h"
 #include "so_util.h"
 
-extern so_module dysmantle_mod;
+extern so_module jydge_mod;
 
 int debugPrintf(char *text, ...);
 
