@@ -83,6 +83,10 @@ vita_create_self(eboot.bin JYDGE.elf UNSAFE)
 vita_create_vpk(JYDGE.vpk ${VITA_TITLEID} eboot.bin
   VERSION ${VITA_VERSION}
   NAME ${VITA_APP_NAME}
+  FILE sce_sys/icon0.png sce_sys/icon0.png
+  FILE sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
+  FILE sce_sys/livearea/contents/bg0.png sce_sys/livearea/contents/bg0.png
+  FILE sce_sys/livearea/contents/frame1.png sce_sys/livearea/contents/frame1.png
 )
 
 add_custom_target(copy
