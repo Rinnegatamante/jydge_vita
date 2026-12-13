@@ -17,6 +17,8 @@ The loader runs the ARMv7 code from the Android version of JYDGE natively on the
 - The port has been tested with the **ARMv7 Android version 1.2.0.4** of JYDGE.
 - You can switch controls at any time. Press a button or move a stick to hide the virtual controls. Touch the screen to bring them back.
 - The game runs at 960×544. Large explosions can still cause a brief slowdown.
+- On first launch, reflections, shadows, decals and full resolution rendering are enabled. Both bloom options, film grain and 30fps mode are off. Updates keep your saved settings.
+- Enable **30fps mode** in **Options → Display** to cap the frame rate at 30 FPS. If it drops below 30, try disabling the bloom filter.
 - If you're updating the port, keep your saves in `ux0:data/jydge/10tons/JYDGE/profiles/`.
 
 ## Setup Instructions (For End Users)

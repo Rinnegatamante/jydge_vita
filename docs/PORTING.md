@@ -31,6 +31,14 @@ between successive buffer swaps over 300 frames per test.
 | Extra Armor | 27.31 ms | 28.19 ms | 36.6 |
 | Scrolling down and up with the D-pad | 28.00 ms | 30.35 ms | 35.7 |
 
+## Display options
+
+The loader checks for `10tons/JYDGE/profiles/index.xml` before the engine
+creates it. On a fresh install it supplies the eight display defaults
+through ProfileManager. To test persistence, change a setting, close
+Display Options and relaunch with the same profile. The 30 FPS switch
+sets vitaGL's swap interval to two vblanks. Switching it off restores one.
+
 ## Persistent ground marks
 
 The Vita build runs at 960×544 without MSAA. JYDGE initially draws the entire

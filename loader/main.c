@@ -163,10 +163,70 @@ uintptr_t *plt_slot(uintptr_t target) {
 
 void patch_audio(void);
 
+// JYDGE stores display settings in the shared profile index. Let the
+// game create and serialize it, including on the first launch.
+static const char *(*get_setting)(void *, const char *);
+static void (*set_setting)(void *, const char *, const char *);
+static int first_launch;
+static int swap_interval = 1;
+
+static void apply_display_setting(const char *key, const char *value) {
+  if (!key || !value)
+    return;
+  int enabled = !strcmp(value, "true") || !strcmp(value, "1");
+  if (!strcmp(key, "BOOLEAN_mobile_30fps_mode"))
+    __atomic_store_n(&swap_interval, enabled ? 2 : 1, __ATOMIC_RELAXED);
+}
+
+static const char *get_display_setting(void *profile, const char *key) {
+  static const struct { const char *key, *value; } defaults[] = {
+    { "BOOLEAN_draw_bloom_filter", "false" },
+    { "BOOLEAN_high_quality_bloom", "false" },
+    { "BOOLEAN_draw_film_grain", "false" },
+    { "BOOLEAN_draw_reflections", "true" },
+    { "BOOLEAN_draw_shadows", "true" },
+    { "BOOLEAN_draw_decals", "true" },
+    { "BOOLEAN_render_in_full_resolution", "true" },
+    { "BOOLEAN_mobile_30fps_mode", "false" },
+  };
+  const char *value = get_setting(profile, key);
+  if (first_launch && key && !value) {
+    for (unsigned i = 0; i < sizeof(defaults) / sizeof(defaults[0]); ++i) {
+      if (!strcmp(key, defaults[i].key)) {
+        value = defaults[i].value;
+        set_setting(profile, key, value);
+        break;
+      }
+    }
+  }
+  apply_display_setting(key, value);
+  return value;
+}
+
+static void set_display_setting(void *profile, const char *key, const char *value) {
+  set_setting(profile, key, value);
+  apply_display_setting(key, value);
+}
+
+static void patch_display(void) {
+  get_setting = (void *)so_symbol(&jydge_mod, "_ZN14ProfileManager16GetSettingsValueEPKc");
+  set_setting = (void *)so_symbol(&jydge_mod, "_ZN14ProfileManager16SetSettingsValueEPKcS1_");
+  uintptr_t *get = plt_slot((uintptr_t)get_setting);
+  uintptr_t *set = plt_slot((uintptr_t)set_setting);
+  if (get && set) {
+    SceIoStat stat;
+    // Only ENOENT indicates a missing index. Leave other I/O errors alone.
+    first_launch = sceIoGetstat(DATA_PATH "/10tons/JYDGE/profiles/index.xml", &stat) == (int)0x80010002;
+    *get = (uintptr_t)get_display_setting;
+    *set = (uintptr_t)set_display_setting;
+  }
+}
+
 void patch_game(void) {
   patch_audio();
   patch_effects();
   patch_ui();
+  patch_display();
   // hook_addr(so_symbol(&jydge_mod, "_Z9NX_PrintfPKcz"), NX_Printf);
   // hook_addr(so_symbol(&jydge_mod, "_Z14NX_PrintDebugf17nx_message_type_tPKcz"), NX_PrintDebugf);
 }
@@ -1078,6 +1138,7 @@ int main(int argc, char *argv[]) {
   static int lastX[SCE_TOUCH_MAX_REPORT] = { -1, -1, -1, -1, -1, -1, -1, -1 };
   static int lastY[SCE_TOUCH_MAX_REPORT] = { -1, -1, -1, -1, -1, -1, -1, -1 };
 
+  int last_interval = 1;
   while (1) {
     SceTouchData touch;
     sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1);
@@ -1105,6 +1166,11 @@ int main(int argc, char *argv[]) {
 
     controls_poll();
     androidNativeLoop(fake_env);
+    int interval = __atomic_load_n(&swap_interval, __ATOMIC_RELAXED);
+    if (interval != last_interval) {
+      eglSwapInterval(EGL_NO_DISPLAY, interval);
+      last_interval = interval;
+    }
     vglSwapBuffers(GL_FALSE);
   }
 
