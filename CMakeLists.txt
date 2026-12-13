@@ -62,6 +62,7 @@ target_link_libraries(JYDGE.elf
   SceAudioIn_stub
   SceCtrl_stub
   SceCommonDialog_stub
+  SceRazorCapture_stub
   SceDisplay_stub
   SceKernelDmacMgr_stub
   SceFios2_stub

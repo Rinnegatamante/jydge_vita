@@ -16,8 +16,11 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <malloc.h>
 #include <math.h>
+#include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -59,10 +62,10 @@ void *__wrap_memset(void *s, int c, size_t n) {
 int debugPrintf(char *text, ...) {
 #ifdef DEBUG
   va_list list;
-  static char string[512];
+  char string[512];
 
   va_start(list, text);
-  vsprintf(string, text, list);
+  vsnprintf(string, sizeof(string), text, list);
   va_end(list);
 
   SceUID fd = sceIoOpen("ux0:data/jydge_log.txt", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0777);
@@ -77,7 +80,7 @@ int debugPrintf(char *text, ...) {
 int __android_log_print(int prio, const char *tag, const char *fmt, ...) {
 #ifdef DEBUG
   va_list list;
-  static char string[512];
+  char string[512];
 
   va_start(list, fmt);
   vsnprintf(string, sizeof(string), fmt, list);
@@ -103,7 +106,7 @@ void __assert2(const char *file, int line, const char *func, const char *expr) {
 void NX_Printf(const char *fmt, ...) {
 #ifdef DEBUG
   va_list list;
-  static char string[512];
+  char string[512];
 
   va_start(list, fmt);
   vsnprintf(string, sizeof(string), fmt, list);
@@ -116,7 +119,7 @@ void NX_Printf(const char *fmt, ...) {
 void NX_PrintDebugf(int type, const char *fmt, ...) {
 #ifdef DEBUG
   va_list list;
-  static char string[512];
+  char string[512];
 
   va_start(list, fmt);
   vsnprintf(string, sizeof(string), fmt, list);
@@ -167,47 +170,124 @@ int clock_gettime_fake(int clk_id, struct timespec *tp) {
   return -ENOSYS;
 }
 
-int pthread_mutexattr_init_fake(int *attr) {
-  *attr = 0;
+// Bionic stores the mutex type in a 32-bit attribute. VitaSDK uses an
+// allocated handle, so translate only while creating the native mutex.
+static int pthread_mutexattr_init_fake(int *attr) {
+  *attr = PTHREAD_MUTEX_NORMAL;
   return 0;
 }
 
-int pthread_mutexattr_settype_fake(int *attr, int type) {
+static int pthread_mutexattr_settype_fake(int *attr, int type) {
+  if (type != PTHREAD_MUTEX_NORMAL && type != PTHREAD_MUTEX_RECURSIVE && type != PTHREAD_MUTEX_ERRORCHECK)
+    return EINVAL;
   *attr = type;
   return 0;
 }
 
-int pthread_mutex_init_fake(SceKernelLwMutexWork **work, int *mutexattr) {
-  int recursive = (mutexattr && *mutexattr == 1);
-  *work = (SceKernelLwMutexWork *)memalign(8, sizeof(SceKernelLwMutexWork));
-  if (sceKernelCreateLwMutex(*work, "mutex", recursive ? SCE_KERNEL_MUTEX_ATTR_RECURSIVE : 0, 0, NULL) < 0)
-    return -1;
+static int pthread_mutex_init_fake(pthread_mutex_t *mutex, const int *type) {
+  if (!type || *type == PTHREAD_MUTEX_NORMAL)
+    return pthread_mutex_init(mutex, NULL);
+
+  pthread_mutexattr_t attr;
+  int ret = pthread_mutexattr_init(&attr);
+  if (ret)
+    return ret;
+  ret = pthread_mutexattr_settype(&attr, *type);
+  if (!ret)
+    ret = pthread_mutex_init(mutex, &attr);
+  pthread_mutexattr_destroy(&attr);
+  return ret;
+}
+
+static int pthread_mutex_destroy_fake(pthread_mutex_t *mutex) {
+  if ((uintptr_t)*mutex <= 0x8000)
+    return 0;
+  return pthread_mutex_destroy(mutex);
+}
+
+static int ensure_mutex(pthread_mutex_t *mutex) {
+  pthread_mutex_t initial = __atomic_load_n(mutex, __ATOMIC_ACQUIRE);
+  if ((uintptr_t)initial <= 0x8000) {
+    // Android static initializers. Two threads can try to lock one for the first time.
+    int type = (uintptr_t)initial == 0x4000 ? PTHREAD_MUTEX_RECURSIVE :
+               (uintptr_t)initial == 0x8000 ? PTHREAD_MUTEX_ERRORCHECK : PTHREAD_MUTEX_NORMAL;
+    pthread_mutex_t created;
+    int ret = pthread_mutex_init_fake(&created, &type);
+    if (ret)
+      return ret;
+    if (!__atomic_compare_exchange_n(mutex, &initial, created, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      pthread_mutex_destroy(&created);
+  }
   return 0;
 }
 
-int pthread_mutex_destroy_fake(SceKernelLwMutexWork **work) {
-  if (sceKernelDeleteLwMutex(*work) < 0)
+static int pthread_mutex_lock_fake(pthread_mutex_t *mutex) {
+  int ret = ensure_mutex(mutex);
+  return ret ? ret : pthread_mutex_lock(mutex);
+}
+
+int pthread_cond_init_fake(pthread_cond_t **cnd, const int *condattr) {
+  pthread_cond_t *c = calloc(1, sizeof(pthread_cond_t));
+  if (!c)
     return -1;
-  free(*work);
+
+  *c = PTHREAD_COND_INITIALIZER;
+
+  int ret = pthread_cond_init(c, NULL);
+  if (ret < 0) {
+    free(c);
+    return -1;
+  }
+
+  *cnd = c;
+
   return 0;
 }
 
-int pthread_mutex_lock_fake(SceKernelLwMutexWork **work) {
-  if (sceKernelLockLwMutex(*work, 1, NULL) < 0)
-    return -1;
+int pthread_cond_broadcast_fake(pthread_cond_t **cnd) {
+  if (!*cnd) {
+    if (pthread_cond_init_fake(cnd, NULL) < 0)
+      return -1;
+  }
+  return pthread_cond_broadcast(*cnd);
+}
+
+int pthread_cond_signal_fake(pthread_cond_t **cnd) {
+  if (!*cnd) {
+    if (pthread_cond_init_fake(cnd, NULL) < 0)
+      return -1;
+  }
+  return pthread_cond_signal(*cnd);
+}
+
+int pthread_cond_destroy_fake(pthread_cond_t **cnd) {
+  if (cnd && *cnd) {
+    pthread_cond_destroy(*cnd);
+    free(*cnd);
+    *cnd = NULL;
+  }
   return 0;
 }
 
-int pthread_mutex_trylock_fake(SceKernelLwMutexWork **work) {
-  if (sceKernelTryLockLwMutex(*work, 1) < 0)
-    return -1;
-  return 0;
+int pthread_cond_wait_fake(pthread_cond_t **cnd, pthread_mutex_t *mtx) {
+  if (!*cnd) {
+    if (pthread_cond_init_fake(cnd, NULL) < 0)
+      return -1;
+  }
+  return pthread_cond_wait(*cnd, mtx);
 }
 
-int pthread_mutex_unlock_fake(SceKernelLwMutexWork **work) {
-  if (sceKernelUnlockLwMutex(*work, 1) < 0)
-    return -1;
-  return 0;
+int pthread_cond_timedwait_fake(pthread_cond_t **cnd, pthread_mutex_t *mtx, const struct timespec *t) {
+  if (!*cnd) {
+    if (pthread_cond_init_fake(cnd, NULL) < 0)
+      return -1;
+  }
+  return pthread_cond_timedwait(*cnd, mtx, t);
+}
+
+int pthread_mutex_trylock_fake(pthread_mutex_t *mutex) {
+  int ret = ensure_mutex(mutex);
+  return ret ? ret : pthread_mutex_trylock(mutex);
 }
 
 int pthread_once_fake(volatile int *once_control, void (*init_routine)(void)) {
@@ -218,11 +298,30 @@ int pthread_once_fake(volatile int *once_control, void (*init_routine)(void)) {
   return 0;
 }
 
-int pthread_create_fake(pthread_t *thread, void *unused, void *entry, void *arg) {
-  pthread_attr_t attr;
-  pthread_attr_init(&attr);
-  pthread_attr_setstacksize(&attr, 256 * 1024);
-  return pthread_create(thread, &attr, entry, arg);
+int pthread_create_fake(pthread_t *thread, const pthread_attr_t **attr, void *entry, void *arg) {
+  return pthread_create(thread, attr ? *attr : NULL, entry, arg);
+}
+
+int pthread_attr_init_fake(pthread_attr_t **attr) {
+  *attr = calloc(1, sizeof(pthread_attr_t));
+  if (!*attr)
+    return -1;
+
+  return pthread_attr_init(*attr);
+}
+
+int pthread_attr_destroy_fake(pthread_attr_t **attr) {
+  int ret = pthread_attr_destroy(*attr);
+  free(*attr);
+  return ret;
+}
+
+int pthread_attr_setdetachstate_fake(pthread_attr_t **attr, int state) {
+  return pthread_attr_setdetachstate(*attr, !state);
+}
+
+int pthread_attr_setstacksize_fake(pthread_attr_t **attr, size_t stacksize) {
+  return pthread_attr_setstacksize(*attr, 128 * 1024);
 }
 
 FILE *fopen_hook(const char *filename, const char *mode) {
@@ -287,15 +386,6 @@ void glGetAttachedShadersFake(GLuint prog, GLsizei maxCount, GLsizei *count, GLu
   *count = 0;
 }
 
-void glTexImage2DHook(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void * data) {
-  glTexImage2D(target, level, GL_RGBA, width, height, border, format, type, data);
-}
-
-void glFramebufferTexture2DHook(GLenum target, GLenum attachment, GLenum textarget, GLuint tex_id, GLint level) {
-  if (attachment == GL_COLOR_ATTACHMENT0)
-    glFramebufferTexture2D(target, attachment, textarget, tex_id, level);
-}
-
 extern void *__cxa_atexit;
 extern void *__cxa_finalize;
 
@@ -347,6 +437,13 @@ void *sceClibMemclr(void *dst, SceSize len) {
 
 void *sceClibMemset2(void *dst, SceSize len, int ch) {
   return sceClibMemset(dst, ch, len);
+}
+
+void glFramebufferTexture2D_hook(GLenum target, GLenum attachment, GLenum textarget, GLuint tex_id, GLint level) {
+  if (attachment == GL_COLOR_ATTACHMENT0)
+    glFramebufferTexture2D(target, attachment, textarget, tex_id, level);
+  else
+	sceClibPrintf("glFramebufferTexture2D called with %x\n", attachment);
 }
 
 static so_default_dynlib default_dynlib[] = {
@@ -435,7 +532,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glBindAttribLocation", (uintptr_t)&glBindAttribLocation },
   { "glBindBuffer", (uintptr_t)&glBindBuffer },
   { "glBindFramebuffer", (uintptr_t)&glBindFramebuffer },
-  { "glBindRenderbuffer", (uintptr_t)&ret0 },
+  { "glBindRenderbuffer", (uintptr_t)&glBindRenderbuffer },
   { "glBindTexture", (uintptr_t)&glBindTexture },
   // { "glBlendColor", (uintptr_t)&glBlendColor },
   { "glBlendEquation", (uintptr_t)&glBlendEquation },
@@ -461,7 +558,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glDeleteBuffers", (uintptr_t)&glDeleteBuffers },
   { "glDeleteFramebuffers", (uintptr_t)&glDeleteFramebuffers },
   { "glDeleteProgram", (uintptr_t)&glDeleteProgram },
-  { "glDeleteRenderbuffers", (uintptr_t)&ret0 },
+  { "glDeleteRenderbuffers", (uintptr_t)&glDeleteRenderbuffers },
   { "glDeleteShader", (uintptr_t)&glDeleteShader },
   { "glDeleteTextures", (uintptr_t)&glDeleteTextures },
   { "glDepthFunc", (uintptr_t)&glDepthFunc },
@@ -474,14 +571,14 @@ static so_default_dynlib default_dynlib[] = {
   { "glDrawElements", (uintptr_t)&glDrawElements },
   { "glEnable", (uintptr_t)&glEnable },
   { "glEnableVertexAttribArray", (uintptr_t)&glEnableVertexAttribArray },
-  { "glFinish", (uintptr_t)&glFinish },
-  { "glFlush", (uintptr_t)&glFlush },
-  { "glFramebufferRenderbuffer", (uintptr_t)&ret0 },
-  { "glFramebufferTexture2D", (uintptr_t)&glFramebufferTexture2DHook },
+  { "glFinish", (uintptr_t)&ret0 },
+  { "glFlush", (uintptr_t)&ret0 },
+  { "glFramebufferRenderbuffer", (uintptr_t)&glFramebufferRenderbuffer },
+  { "glFramebufferTexture2D", (uintptr_t)&glFramebufferTexture2D_hook },
   { "glFrontFace", (uintptr_t)&glFrontFace },
   { "glGenBuffers", (uintptr_t)&glGenBuffers },
   { "glGenFramebuffers", (uintptr_t)&glGenFramebuffers },
-  { "glGenRenderbuffers", (uintptr_t)&ret0 },
+  { "glGenRenderbuffers", (uintptr_t)&glGenRenderbuffers },
   { "glGenTextures", (uintptr_t)&glGenTextures },
   { "glGenerateMipmap", (uintptr_t)&glGenerateMipmap },
   { "glGetActiveAttrib", (uintptr_t)&glGetActiveAttrib },
@@ -490,7 +587,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glGetAttribLocation", (uintptr_t)&glGetAttribLocation },
   { "glGetBooleanv", (uintptr_t)&glGetBooleanv },
   { "glGetBufferParameteriv", (uintptr_t)&glGetBufferParameteriv },
-  { "glGetError", (uintptr_t)&glGetError },
+  { "glGetError", (uintptr_t)&ret0 },
   { "glGetFloatv", (uintptr_t)&glGetFloatv },
   { "glGetFramebufferAttachmentParameteriv", (uintptr_t)&glGetFramebufferAttachmentParameteriv },
   { "glGetIntegerv", (uintptr_t)&glGetIntegerv },
@@ -515,7 +612,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glIsEnabled", (uintptr_t)&glIsEnabled },
   { "glIsFramebuffer", (uintptr_t)&glIsFramebuffer },
   { "glIsProgram", (uintptr_t)&glIsProgram },
-  { "glIsRenderbuffer", (uintptr_t)&ret0 },
+  { "glIsRenderbuffer", (uintptr_t)&glIsRenderbuffer },
   // { "glIsShader", (uintptr_t)&glIsShader },
   { "glIsTexture", (uintptr_t)&glIsTexture },
   { "glLineWidth", (uintptr_t)&glLineWidth },
@@ -524,7 +621,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glPolygonOffset", (uintptr_t)&glPolygonOffset },
   { "glReadPixels", (uintptr_t)&glReadPixels },
   { "glReleaseShaderCompiler", (uintptr_t)&glReleaseShaderCompiler },
-  { "glRenderbufferStorage", (uintptr_t)&ret0 },
+  { "glRenderbufferStorage", (uintptr_t)&glRenderbufferStorage },
   // { "glSampleCoverage", (uintptr_t)&glSampleCoverage },
   { "glScissor", (uintptr_t)&glScissor },
   { "glShaderBinary", (uintptr_t)&glShaderBinary },
@@ -535,7 +632,7 @@ static so_default_dynlib default_dynlib[] = {
   { "glStencilMaskSeparate", (uintptr_t)&glStencilMaskSeparate },
   { "glStencilOp", (uintptr_t)&glStencilOp },
   { "glStencilOpSeparate", (uintptr_t)&glStencilOpSeparate },
-  { "glTexImage2D", (uintptr_t)&glTexImage2DHook },
+  { "glTexImage2D", (uintptr_t)&glTexImage2D },
   { "glTexParameteri", (uintptr_t)&glTexParameteri },
   { "glTexSubImage2D", (uintptr_t)&glTexSubImage2D },
   { "glUniform1f", (uintptr_t)&glUniform1f },
@@ -605,10 +702,10 @@ static so_default_dynlib default_dynlib[] = {
   // { "poll", (uintptr_t)&poll },
   { "pow", (uintptr_t)&pow },
   { "printf", (uintptr_t)&printf },
-  { "pthread_attr_destroy", (uintptr_t)&ret0 },
-  { "pthread_attr_init", (uintptr_t)&ret0 },
-  { "pthread_attr_setdetachstate", (uintptr_t)&ret0 },
-  { "pthread_attr_setstacksize", (uintptr_t)&ret0 },
+  { "pthread_attr_destroy", (uintptr_t)&pthread_attr_destroy_fake },
+  { "pthread_attr_init", (uintptr_t)&pthread_attr_init_fake },
+  { "pthread_attr_setdetachstate", (uintptr_t)&pthread_attr_setdetachstate_fake },
+  { "pthread_attr_setstacksize", (uintptr_t)&pthread_attr_setstacksize_fake },
   { "pthread_create", (uintptr_t)&pthread_create_fake },
   { "pthread_exit", (uintptr_t)&pthread_exit },
   { "pthread_getspecific", (uintptr_t)&pthread_getspecific },
@@ -619,7 +716,7 @@ static so_default_dynlib default_dynlib[] = {
   { "pthread_mutex_destroy", (uintptr_t)&pthread_mutex_destroy_fake },
   { "pthread_mutex_init", (uintptr_t)&pthread_mutex_init_fake },
   { "pthread_mutex_lock", (uintptr_t)&pthread_mutex_lock_fake },
-  { "pthread_mutex_unlock", (uintptr_t)&pthread_mutex_unlock_fake },
+  { "pthread_mutex_unlock", (uintptr_t)&pthread_mutex_unlock },
   { "pthread_mutexattr_init", (uintptr_t)&pthread_mutexattr_init_fake },
   { "pthread_mutexattr_settype", (uintptr_t)&pthread_mutexattr_settype_fake },
   { "pthread_once", (uintptr_t)&pthread_once_fake },
@@ -628,7 +725,7 @@ static so_default_dynlib default_dynlib[] = {
   // { "putc", (uintptr_t)&putc },
   // { "putwc", (uintptr_t)&putwc },
   { "qsort", (uintptr_t)&qsort },
-  // { "raise", (uintptr_t)&raise },
+  { "raise", (uintptr_t)&raise },
   // { "read", (uintptr_t)&read },
   { "realloc", (uintptr_t)&realloc },
   // { "recv", (uintptr_t)&recv },
@@ -704,6 +801,80 @@ static so_default_dynlib default_dynlib[] = {
 static char fake_vm[0x1000];
 static char fake_env[0x1000];
 
+enum MethodIDs {
+  UNKNOWN = -1,
+
+} MethodIDs;
+
+typedef struct {
+  char *name;
+  enum MethodIDs id;
+} NameToMethodID;
+
+static NameToMethodID name_to_method_ids[] = {
+
+};
+
+void *CallObjectMethodV(void *env, void *obj, int methodID, uintptr_t *args) {
+  switch (methodID) {
+    default:
+      printf("CallObjectMethodV %d\n", methodID);
+      return NULL;
+  }
+}
+
+int CallBooleanMethodV(void *env, void *obj, int methodID, uintptr_t *args) {
+  switch (methodID) {
+    default:
+      printf("CallBooleanMethodV %d\n", methodID);
+      return 0;
+  }
+}
+
+int CallIntMethodV(void *env, void *obj, int methodID, uintptr_t *args) {
+  switch (methodID) {
+    default:
+      printf("CallIntMethodV %d\n", methodID);
+      return 0;
+  }
+}
+
+uint64_t CallLongMethodV(void *env, void *obj, int methodID, uintptr_t *args) {
+  switch (methodID) {
+    default:
+     printf("CallLongMethodV %d\n", methodID);
+     return 0;
+  }
+}
+
+float CallFloatMethodV(void *env, void *obj, int methodID, uintptr_t *args) {
+  switch (methodID) {
+    default:
+      printf("CallFloatMethodV %d\n", methodID);
+      return 0.0f;
+  }
+}
+
+void CallVoidMethodV(void *env, void *obj, int methodID, uintptr_t *args) {
+  switch (methodID) {
+    default:
+     printf("CallVoidMethodV %d\n", methodID);
+     return;
+  }
+}
+
+int GetMethodID(void *env, void *class, const char *name, const char *sig) {
+  debugPrintf("GetMethodID %s\n", name);
+
+  for (int i = 0; i < sizeof(name_to_method_ids) / sizeof(NameToMethodID); i++) {
+    if (strcmp(name, name_to_method_ids[i].name) == 0) {
+      return name_to_method_ids[i].id;
+    }
+  }
+
+  return UNKNOWN;
+}
+
 void *NewGlobalRef(void *env, void *obj) {
   return obj;
 }
@@ -750,6 +921,7 @@ enum {
 };
 
 int main(int argc, char *argv[]) {
+  sceSysmoduleLoadModule(SCE_SYSMODULE_RAZOR_CAPTURE);
   sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
 
   scePowerSetArmClockFrequency(444);
@@ -768,11 +940,19 @@ int main(int argc, char *argv[]) {
 
   so_relocate(&jydge_mod);
   so_resolve(&jydge_mod, default_dynlib, sizeof(default_dynlib), 0);
-
-  vglInitWithCustomThreshold(0, SCREEN_W, SCREEN_H, MEMORY_VITAGL_THRESHOLD_MB * 1024 * 1024, 0, 0, 0, SCE_GXM_MULTISAMPLE_2X);
-
   patch_game();
   so_flush_caches(&jydge_mod);
+
+  /*vglAddSemanticBinding("_vary_color", 0, VGL_TYPE_COLOR);
+  vglAddSemanticBinding("_vary_position", 0, VGL_TYPE_TEXCOORD);
+  vglAddSemanticBinding("_vary_texture_coordinate", 1, VGL_TYPE_TEXCOORD);
+  vglAddSemanticBinding("_vary_world_position", 2, VGL_TYPE_TEXCOORD);
+  vglAddSemanticBinding("_vary_normal", 3, VGL_TYPE_TEXCOORD);
+  vglAddSemanticBinding("_vary_relative_screen_position", 4, VGL_TYPE_TEXCOORD);
+  vglAddSemanticBinding("_vary_tangent", 5, VGL_TYPE_TEXCOORD);
+  vglAddSemanticBinding("_vary_bitangent", 6, VGL_TYPE_TEXCOORD);*/
+  vglSetSemanticBindingMode(VGL_MODE_POSTPONED);
+  vglInitWithCustomThreshold(0, SCREEN_W, SCREEN_H, MEMORY_VITAGL_THRESHOLD_MB * 1024 * 1024, 0, 0, 0, SCE_GXM_MULTISAMPLE_2X);
 
   so_initialize(&jydge_mod);
 
@@ -791,22 +971,29 @@ int main(int argc, char *argv[]) {
   *(uintptr_t *)(fake_env + 0x5C) = (uintptr_t)ret0; // DeleteLocalRef
   *(uintptr_t *)(fake_env + 0x74) = (uintptr_t)NewObject;
   *(uintptr_t *)(fake_env + 0x7C) = (uintptr_t)GetObjectClass;
+  *(uintptr_t *)(fake_env + 0x84) = (uintptr_t)GetMethodID;
+  *(uintptr_t *)(fake_env + 0x8C) = (uintptr_t)CallObjectMethodV;
+  *(uintptr_t *)(fake_env + 0x98) = (uintptr_t)CallBooleanMethodV;
+  *(uintptr_t *)(fake_env + 0xC8) = (uintptr_t)CallIntMethodV;
+  *(uintptr_t *)(fake_env + 0xD4) = (uintptr_t)CallLongMethodV;
+  *(uintptr_t *)(fake_env + 0xE0) = (uintptr_t)CallFloatMethodV;
+  *(uintptr_t *)(fake_env + 0xF8) = (uintptr_t)CallVoidMethodV;
   *(uintptr_t *)(fake_env + 0x29C) = (uintptr_t)NewStringUTF;
   *(uintptr_t *)(fake_env + 0x2A4) = (uintptr_t)GetStringUTFChars;
   *(uintptr_t *)(fake_env + 0x2A8) = (uintptr_t)ret0; // ReleaseStringUTFChars
   *(uintptr_t *)(fake_env + 0x35C) = (uintptr_t)ret0; // RegisterNatives
 
-  int (* Java_com_the10tons_JNexusInterface_setassetmanager)(void *env, void *unused, void *unk) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_setassetmanager");
-  int (* Java_com_the10tons_JNexusInterface_setobbpath)(void *env, void *unused, int main, char *path) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_setobbpath");
-  int (* Java_com_the10tons_JNexusInterface_androidsetpath)(void *env, void *unused, char *path) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_androidsetpath");
-  int (* Java_com_the10tons_JNexusInterface_androidinit)(void *env, void *unused, void *unk, int width, int height) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_androidinit");
-  int (* Java_com_the10tons_JNexusInterface_androidnativeloop)(void *env) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_androidnativeloop");
-  int (* Java_com_the10tons_JNexusInterface_androidmouseinput)(void *env, void *unused, float x, float y, int action, int id) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_androidmouseinput");
+  int (* setAssetManager)(void *env, void *unused, void *unk) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_setassetmanager");
+  int (* setObbPath)(void *env, void *unused, int main, char *path) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_setobbpath");
+  int (* androidSetPath)(void *env, void *unused, char *path) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_androidsetpath");
+  int (* androidInit)(void *env, void *unused, void *unk, int width, int height) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_androidinit");
+  int (* androidNativeLoop)(void *env) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_androidnativeloop");
+  int (* androidMouseInput)(void *env, void *unused, float x, float y, int action, int id) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_androidmouseinput");
 
-  Java_com_the10tons_JNexusInterface_setassetmanager(fake_env, NULL, NULL);
-  Java_com_the10tons_JNexusInterface_setobbpath(fake_env, NULL, 1, "sdcard/Android/obb/jydge/main.obb");
-  Java_com_the10tons_JNexusInterface_androidsetpath(fake_env, NULL, DATA_PATH);
-  Java_com_the10tons_JNexusInterface_androidinit(fake_env, NULL, NULL, SCREEN_W, SCREEN_H);
+  setAssetManager(fake_env, NULL, NULL);
+  setObbPath(fake_env, NULL, 1, "sdcard/Android/obb/jydge/main.obb");
+  androidSetPath(fake_env, NULL, DATA_PATH);
+  androidInit(fake_env, NULL, NULL, SCREEN_W, SCREEN_H);
 
   static int lastX[SCE_TOUCH_MAX_REPORT] = { -1, -1, -1, -1, -1, -1, -1, -1 };
   static int lastY[SCE_TOUCH_MAX_REPORT] = { -1, -1, -1, -1, -1, -1, -1, -1 };
@@ -821,22 +1008,22 @@ int main(int argc, char *argv[]) {
         int y = (int)((float)touch.report[i].y * (float)SCREEN_H / 1088.0f);
 
         if (lastX[i] == -1 || lastY[i] == -1) {
-          Java_com_the10tons_JNexusInterface_androidmouseinput(fake_env, NULL, (float)x, (float)y, ACTION_DOWN, i);
+          androidMouseInput(fake_env, NULL, (float)x, (float)y, ACTION_DOWN, i);
         } else if (lastX[i] != x || lastY[i] != y) {
-          Java_com_the10tons_JNexusInterface_androidmouseinput(fake_env, NULL, (float)x, (float)y, ACTION_MOVE, i);
+          androidMouseInput(fake_env, NULL, (float)x, (float)y, ACTION_MOVE, i);
         }
         lastX[i] = x;
         lastY[i] = y;
       } else {
         if (lastX[i] != -1 || lastY[i] != -1) {
-          Java_com_the10tons_JNexusInterface_androidmouseinput(fake_env, NULL, (float)lastX[i], (float)lastY[i], ACTION_UP, i);
+          androidMouseInput(fake_env, NULL, (float)lastX[i], (float)lastY[i], ACTION_UP, i);
         }
         lastX[i] = -1;
         lastY[i] = -1;
       }
     }
 
-    Java_com_the10tons_JNexusInterface_androidnativeloop(fake_env);
+    androidNativeLoop(fake_env);
     vglSwapBuffers(GL_FALSE);
   }
 
