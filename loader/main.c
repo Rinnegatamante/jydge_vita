@@ -1048,6 +1048,7 @@ int main(int argc, char *argv[]) {
   setObbPath(fake_env, NULL, 1, "sdcard/Android/obb/jydge/main.obb");
   androidSetPath(fake_env, NULL, DATA_PATH);
   androidInit(fake_env, NULL, NULL, SCREEN_W, SCREEN_H);
+  controls_init();
 
   static int lastX[SCE_TOUCH_MAX_REPORT] = { -1, -1, -1, -1, -1, -1, -1, -1 };
   static int lastY[SCE_TOUCH_MAX_REPORT] = { -1, -1, -1, -1, -1, -1, -1, -1 };
@@ -1077,6 +1078,7 @@ int main(int argc, char *argv[]) {
       }
     }
 
+    controls_poll();
     androidNativeLoop(fake_env);
     vglSwapBuffers(GL_FALSE);
   }

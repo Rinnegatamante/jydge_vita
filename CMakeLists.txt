@@ -20,6 +20,7 @@ set(CMAKE_CXX_FLAGS "${CMAKE_C_FLAGS} -std=c++11")
 
 add_executable(JYDGE.elf
   loader/main.c
+  loader/controls.c
   loader/ground.c
   loader/dialog.c
   loader/fios.c
