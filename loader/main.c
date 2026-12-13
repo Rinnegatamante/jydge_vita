@@ -324,39 +324,86 @@ int pthread_attr_setstacksize_fake(pthread_attr_t **attr, size_t stacksize) {
   return pthread_attr_setstacksize(*attr, 128 * 1024);
 }
 
+// NX reopens the archive for each member. Keep one read-only stream per
+// archive for the process lifetime. Overlapping readers get their own file.
+#define SFX_ARCHIVE "data-sfx-WAV_22050_MONO.pak"
+static FILE *obb_file, *sfx_file;
+static unsigned char obb_busy, sfx_busy;
+
+static void open_archives(void) {
+  obb_file = fopen(OBB_PATH, "rb");
+  sfx_file = sceLibcBridge_fopen(DATA_PATH "/" SFX_ARCHIVE, "rb");
+}
+
 FILE *fopen_hook(const char *filename, const char *mode) {
   if (strcmp(filename, "/sdcard/Android/obb/jydge/main.obb") == 0)
     filename = OBB_PATH;
   if (filename[0] == '/')
     return NULL;
-  FILE *res = sceLibcBridge_fopen(filename, mode);
-  // printf("fopen %s %s: %p\n", filename, mode, res);
-  return res;
+  if (obb_file && !strcmp(filename, OBB_PATH) && !strcmp(mode, "rb") &&
+      !__atomic_test_and_set(&obb_busy, __ATOMIC_ACQUIRE)) {
+    clearerr(obb_file);
+    if (!fseek(obb_file, 0, SEEK_SET))
+      return obb_file;
+    __atomic_clear(&obb_busy, __ATOMIC_RELEASE);
+  }
+  return fopen(filename, mode);
+}
+
+static int fclose_hook(FILE *file) {
+  if (file != obb_file)
+    return fclose(file);
+  __atomic_clear(&obb_busy, __ATOMIC_RELEASE);
+  return 0;
+}
+
+// VitaSDK's buffered fread splits even multi-megabyte reads into 1 KiB
+// requests. Keep stdio buffering for small reads such as archive headers.
+static size_t fread_hook(void *dst, size_t size, size_t count, FILE *file) {
+  if (!size || !count || count > LONG_MAX / size)
+    return 0;
+  size_t bytes = size * count;
+  if (bytes >= 16 * 1024) {
+    long pos = ftell(file);
+    if (pos >= 0 && bytes <= LONG_MAX - pos &&
+        pread(fileno(file), dst, bytes, pos) == (ssize_t)bytes) {
+      return fseek(file, pos + bytes, SEEK_SET) == 0 ? count : 0;
+    }
+    // A short pread leaves the stream untouched. Let fread handle EOF/errors.
+  }
+  return fread(dst, size, count, file);
 }
 
 void *AAssetManager_open(void *mgr, const char *filename, int mode) {
-  if (strcmp(filename, "data-sfx-WAV_22050_MONO.pak") != 0 &&
-      strcmp(filename, "manifest-data.xml") != 0 &&
-      strcmp(filename, "prog.xml") != 0) {
+  if (!strcmp(filename, SFX_ARCHIVE)) {
+    if (sfx_file && !__atomic_test_and_set(&sfx_busy, __ATOMIC_ACQUIRE)) {
+      if (!sceLibcBridge_fseek(sfx_file, 0, SEEK_SET))
+        return sfx_file;
+      __atomic_clear(&sfx_busy, __ATOMIC_RELEASE);
+    }
+  } else if (strcmp(filename, "manifest-data.xml") && strcmp(filename, "prog.xml")) {
     return NULL;
   }
 
   char path[256];
   snprintf(path, sizeof(path), "%s/%s", DATA_PATH, filename);
 
-  void *asset = sceLibcBridge_fopen(path, "rb");
-  // printf("AAssetManager_open %s: %x\n", filename, asset);
-
-  return asset;
+  return sceLibcBridge_fopen(path, "rb");
 }
 
 int AAsset_read(void *asset, void *buf, size_t count) {
-  return sceLibcBridge_fread(buf, 1, count, asset);
+  int res = sceLibcBridge_fread(buf, 1, count, asset);
+  if (res < 0)
+    printf("AAsset_read %p %p %x: %x\n", asset, buf, count, res);
+  return res;
 }
 
 off_t AAsset_seek(void *asset, off_t offset, int whence) {
   sceLibcBridge_fseek(asset, offset, whence);
-  return sceLibcBridge_ftell(asset);
+  off_t res = sceLibcBridge_ftell(asset);
+  if (res < 0)
+    printf("AAsset_seek %p %lx %x: %lx\n", asset, offset, whence, res);
+  return res;
 }
 
 off_t AAsset_getLength(void *asset) {
@@ -365,6 +412,7 @@ off_t AAsset_getLength(void *asset) {
   sceLibcBridge_fseek(asset, 0, SEEK_END);
   off_t res = sceLibcBridge_ftell(asset);
   sceLibcBridge_fseek(asset, off, SEEK_SET);
+  // printf("AAsset_getLength %x: %lx\n", asset, res);
   return res;
 }
 
@@ -374,11 +422,15 @@ off_t AAsset_getRemainingLength(void *asset) {
   sceLibcBridge_fseek(asset, 0, SEEK_END);
   off_t res = sceLibcBridge_ftell(asset) - off;
   sceLibcBridge_fseek(asset, off, SEEK_SET);
+  // printf("AAsset_getRemainingLength %x: %lx\n", asset, res);
   return res;
 }
 
 void AAsset_close(void *asset) {
-  sceLibcBridge_fclose(asset);
+  if (asset == sfx_file)
+    __atomic_clear(&sfx_busy, __ATOMIC_RELEASE);
+  else
+    sceLibcBridge_fclose(asset);
 }
 
 // Avoid infinite loop, because glDetachShader does not exist.
@@ -493,7 +545,7 @@ static so_default_dynlib default_dynlib[] = {
   { "ceil", (uintptr_t)&ceil },
   { "ceilf", (uintptr_t)&ceilf },
   { "clock", (uintptr_t)&clock },
-  // { "close", (uintptr_t)&close },
+  { "close", (uintptr_t)&close },
   // { "connect", (uintptr_t)&connect },
   { "cos", (uintptr_t)&cos },
   { "cosh", (uintptr_t)&cosh },
@@ -505,28 +557,28 @@ static so_default_dynlib default_dynlib[] = {
   { "eglGetProcAddress", (uintptr_t)&eglGetProcAddress },
   { "exit", (uintptr_t)&exit },
   { "exp", (uintptr_t)&exp },
-  { "fclose", (uintptr_t)&sceLibcBridge_fclose },
-  // { "fdopen", (uintptr_t)&fdopen },
-  { "fflush", (uintptr_t)&ret0 },
+  { "fclose", (uintptr_t)&fclose_hook },
+  { "fdopen", (uintptr_t)&fdopen },
+  { "fflush", (uintptr_t)&fflush },
   { "floor", (uintptr_t)&floor },
   { "floorf", (uintptr_t)&floorf },
   { "fmod", (uintptr_t)&fmod },
   { "fopen", (uintptr_t)&fopen_hook },
-  // { "fprintf", (uintptr_t)&fprintf },
-  // { "fputc", (uintptr_t)&fputc },
-  // { "fputs", (uintptr_t)&fputs },
-  { "fread", (uintptr_t)&sceLibcBridge_fread },
+  { "fprintf", (uintptr_t)&fprintf },
+  { "fputc", (uintptr_t)&fputc },
+  { "fputs", (uintptr_t)&fputs },
+  { "fread", (uintptr_t)&fread_hook },
   { "free", (uintptr_t)&free },
   { "frexp", (uintptr_t)&frexp },
-  { "fseek", (uintptr_t)&sceLibcBridge_fseek },
+  { "fseek", (uintptr_t)&fseek },
   // { "fstat", (uintptr_t)&fstat },
-  { "fsync", (uintptr_t)&ret0 },
-  { "ftell", (uintptr_t)&sceLibcBridge_ftell },
-  { "fwrite", (uintptr_t)&sceLibcBridge_fwrite },
-  // { "getc", (uintptr_t)&getc },
+  { "fsync", (uintptr_t)&fsync },
+  { "ftell", (uintptr_t)&ftell },
+  { "fwrite", (uintptr_t)&fwrite },
+  { "getc", (uintptr_t)&getc },
   // { "gethostbyname", (uintptr_t)&gethostbyname },
   { "gettimeofday", (uintptr_t)&gettimeofday },
-  // { "getwc", (uintptr_t)&getwc },
+  { "getwc", (uintptr_t)&getwc },
   { "glActiveTexture", (uintptr_t)&glActiveTexture },
   { "glAttachShader", (uintptr_t)&glAttachShader },
   { "glBindAttribLocation", (uintptr_t)&glBindAttribLocation },
@@ -689,7 +741,7 @@ static so_default_dynlib default_dynlib[] = {
   { "logf", (uintptr_t)&logf },
   { "longjmp", (uintptr_t)&longjmp },
   { "lrand48", (uintptr_t)&lrand48 },
-  // { "lseek", (uintptr_t)&lseek },
+  { "lseek", (uintptr_t)&lseek },
   { "malloc", (uintptr_t)&malloc },
   { "mbrtowc", (uintptr_t)&mbrtowc },
   { "memchr", (uintptr_t)&sceClibMemchr },
@@ -722,8 +774,8 @@ static so_default_dynlib default_dynlib[] = {
   { "pthread_once", (uintptr_t)&pthread_once_fake },
   { "pthread_self", (uintptr_t)&pthread_self },
   { "pthread_setspecific", (uintptr_t)&pthread_setspecific },
-  // { "putc", (uintptr_t)&putc },
-  // { "putwc", (uintptr_t)&putwc },
+  { "putc", (uintptr_t)&putc },
+  { "putwc", (uintptr_t)&putwc },
   { "qsort", (uintptr_t)&qsort },
   { "raise", (uintptr_t)&raise },
   // { "read", (uintptr_t)&read },
@@ -733,7 +785,7 @@ static so_default_dynlib default_dynlib[] = {
   // { "send", (uintptr_t)&send },
   { "setjmp", (uintptr_t)&setjmp },
   // { "setlocale", (uintptr_t)&setlocale },
-  // { "setvbuf", (uintptr_t)&setvbuf },
+  { "setvbuf", (uintptr_t)&setvbuf },
   // { "sigaction", (uintptr_t)&sigaction },
   { "sin", (uintptr_t)&sin },
   { "sinf", (uintptr_t)&sinf },
@@ -776,8 +828,8 @@ static so_default_dynlib default_dynlib[] = {
   { "towlower", (uintptr_t)&towlower },
   { "towupper", (uintptr_t)&towupper },
   { "umask", (uintptr_t)&ret0 },
-  // { "ungetc", (uintptr_t)&ungetc },
-  // { "ungetwc", (uintptr_t)&ungetwc },
+  { "ungetc", (uintptr_t)&ungetc },
+  { "ungetwc", (uintptr_t)&ungetwc },
   { "unlink", (uintptr_t)&unlink },
   { "usleep", (uintptr_t)&usleep },
   { "vsnprintf", (uintptr_t)&vsnprintf },
@@ -990,6 +1042,7 @@ int main(int argc, char *argv[]) {
   int (* androidNativeLoop)(void *env) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_androidnativeloop");
   int (* androidMouseInput)(void *env, void *unused, float x, float y, int action, int id) = (void *)so_symbol(&jydge_mod, "Java_com_the10tons_JNexusInterface_androidmouseinput");
 
+  open_archives();
   setAssetManager(fake_env, NULL, NULL);
   setObbPath(fake_env, NULL, 1, "sdcard/Android/obb/jydge/main.obb");
   androidSetPath(fake_env, NULL, DATA_PATH);
