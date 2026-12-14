@@ -18,9 +18,10 @@ typedef struct {
 
 static GLuint fbo;
 static int width, height;
-static GLboolean cleared, has_matrix, drew_batch;
+static GLboolean cleared, has_matrix;
 static float matrix[16];
 static const rect *store_region;
+static rect *blit_destination;
 
 // NX clears the stage after updating its ground textures. Rendering the
 // reflections then interrupts the stage between the ground and the actors.
@@ -69,10 +70,28 @@ int __wrap_sceGxmBeginScene(SceGxmContext *ctx, unsigned int flags, const SceGxm
     depth = &preserved;
   }
   SceGxmColorSurface clipped;
+  SceGxmValidRegion tiles;
   if (store_region && color && !fs) {
     clipped = *color;
-    sceGxmColorSurfaceSetClip(&clipped, store_region->left, store_region->top,
-                             store_region->right - 1, store_region->bottom - 1);
+    rect r = *store_region;
+    // A store clip alone still processes the entire ground (2880x2820 in
+    // House Arrest) for each batch. GXM valid regions start at (0,0), so
+    // point the linear BGR8 surface at the first touched tile, keeping its
+    // original row stride. The texture we sample remains at the old origin.
+    if (blit_destination && !valid &&
+        sceGxmColorSurfaceGetType(color) == SCE_GXM_COLOR_SURFACE_LINEAR &&
+        sceGxmColorSurfaceGetFormat(color) == SCE_GXM_COLOR_FORMAT_U8U8U8_BGR) {
+      unsigned stride = sceGxmColorSurfaceGetStrideInPixels(color);
+      uint8_t *base = sceGxmColorSurfaceGetData(color);
+      if (base && stride >= width &&
+          !sceGxmColorSurfaceSetData(&clipped, base + 3 * (r.top * stride + r.left))) {
+        r = (rect){0, 0, r.right - r.left, r.bottom - r.top};
+        tiles = (SceGxmValidRegion){r.right - 1, r.bottom - 1};
+        valid = &tiles;
+        *blit_destination = r;
+      }
+    }
+    sceGxmColorSurfaceSetClip(&clipped, r.left, r.top, r.right - 1, r.bottom - 1);
     color = &clipped;
   }
   return __real_sceGxmBeginScene(ctx, flags, target, valid, vs, fs, color, depth);
@@ -83,7 +102,7 @@ void ground_bind(GLenum target, GLuint id) {
   if (target == GL_READ_FRAMEBUFFER || fbo == id)
     return;
   fbo = id;
-  cleared = has_matrix = drew_batch = GL_FALSE;
+  cleared = has_matrix = GL_FALSE;
 }
 
 void ground_viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
@@ -164,17 +183,25 @@ void ground_draw(GLenum mode, GLsizei count, GLenum type, const void *indices) {
   // Stage::GenerateRenderTargets clears the large ground FBO. Subsequent
   // Stage::UpdateRenderTargets passes bind it and blend only new marks.
   if (fbo && !cleared && width > SCREEN_W && height > SCREEN_H && count > 0) {
-    rect area = decal_bounds(mode, count, type, indices);
+    rect area = decal_bounds(mode, count, type, indices), dst = area;
+    // Let vitaGL open the scene before computing blit coordinates. If it
+    // opens it lazily during the blit, only the original store clip applies.
     store_region = &area;
-    if (drew_batch)
-      glFlush(); // Each batch needs its own store region.
-    // The vitaGL blitter uses bottom-origin rectangles. Point sampling at
-    // identical coordinates restores the old color of each tile before blending.
-    int y0 = height - area.bottom, y1 = height - area.top;
-    glBlitNamedFramebuffer(fbo, fbo, area.left, y0, area.right, y1,
-                          area.left, y0, area.right, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    blit_destination = &dst;
+    glFlush();
+    blit_destination = NULL;
+    // The blitter uses bottom-origin rectangles, the FBO viewport uses
+    // texture coordinates. Translate both by the same number of pixels.
+    glBlitNamedFramebuffer(fbo, fbo, area.left, height - area.bottom, area.right, height - area.top,
+                          dst.left, height - dst.bottom, dst.right, height - dst.top,
+                          GL_COLOR_BUFFER_BIT, GL_NEAREST);
     store_region = NULL;
-    drew_batch = GL_TRUE;
+    if (dst.left != area.left || dst.top != area.top) {
+      glViewport(dst.left - area.left, dst.top - area.top, width, height);
+      glDrawElements(mode, count, type, indices);
+      glViewport(0, 0, width, height);
+      return;
+    }
   }
   glDrawElements(mode, count, type, indices);
 }

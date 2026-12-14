@@ -97,6 +97,29 @@ The `sceGxmBeginScene` linker wrapper limits the color surface store to the
 same rectangle, so the rest of the texture stays intact. This assumes
 vitaGL's default FBO orientation and single-sample rendering.
 
+In *House Arrest*, several groups of blood decals can land in consecutive
+frames after an enemy dies. Clipping the color store alone still leaves a
+2880×2820 GXM scene for each group. On linear BGR8 targets the wrapper
+offsets a copy of the color surface to the first affected tile, keeps the
+row stride and sets `SceGxmValidRegion` to the size of the patch. The blit
+reads the original texture coordinates. Its destination and the decal
+viewport move together so the marks stay in world space. Other formats
+retain the original clipped store.
+
+On the devkit, a test harness kept the player at the car in *House Arrest*
+and triggered six enemy deaths, nearest first, about two seconds apart.
+It recorded 48 consecutive frame intervals per death, starting with the
+trigger frame, and printed the samples after each window. Decal patterns
+varied between runs (53 batches before, 67 after).
+
+| 288 frames per run | Store clip only | Local valid region |
+|---|---:|---:|
+| Median | 22.1 ms | 22.1 ms |
+| 95th percentile | 77.9 ms | 23.5 ms |
+| Slowest frame | 150.4 ms | 39.3 ms |
+| Frames over 33.3 ms | 23 | 2 |
+| Frames over 50 ms | 23 | 0 |
+
 ## Explosion performance
 
 The first mission's barrel explosion can destroy a streetlight. In the
